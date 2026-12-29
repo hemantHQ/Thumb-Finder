@@ -19,7 +19,16 @@ class UpdateTests(TestCase):
         url = f"{REPO}/releases/download/{tag}/{name}"
         asset = {"name": name, "browser_download_url": url, "size": 23,
                  "state": "uploaded", "digest": "sha256:" + "a" * 64}
-        get.return_value = Mock(status_code=200, json=Mock(return_value={"tag_name": tag, "assets": [asset]}))
+        manifest = {"version": "1.0", "build": 12, "tag": tag, "sha256": "a" * 64, "size": 23}
+        release = {"tag_name": tag, "draft": False, "prerelease": False, "assets": [asset]}
+        get.side_effect = [
+            Mock(status_code=200, json=Mock(return_value=manifest)),
+            Mock(status_code=200, json=Mock(return_value=release)),
+            Mock(status_code=200, json=Mock(return_value=manifest)),
+            Mock(status_code=200, json=Mock(return_value=manifest)),
+            Mock(status_code=200, json=Mock(return_value=manifest)),
+            Mock(status_code=200, json=Mock(return_value=release)),
+        ]
         self.assertEqual(updater.check(REPO, 9), updater.Release(tag, url, "a" * 64, 23))
         self.assertIsNone(updater.check(REPO, 12))
         self.assertIsNone(updater.check(REPO, 13))

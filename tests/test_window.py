@@ -54,7 +54,8 @@ class WindowTests(TestCase):
                                       for card in self.window.cards.values()))
         self.window.nav[1].click()
         self.assertEqual(self.window.pages.currentIndex(), 1)
-        self.assertIn("next update", self.window.toast_label.text().lower())
+        self.assertEqual(self.window.create_model.currentData(), "z-image")
+        self.assertEqual(self.window.create_model.count(), 3)
         self.window.show_page(2)
         self.window.install_source(0, image_bytes(Image.new("RGB", (360, 220), "red")), "movie.png")
         self.wait_for(lambda: not self.window.preview.pixmap.isNull())
@@ -66,11 +67,14 @@ class WindowTests(TestCase):
         self.window.toggle_theme()
         self.assertNotEqual(self.window.dark, previous)
 
-    def test_create_is_locked_with_next_update_message(self):
+    def test_create_shows_local_model_controls(self):
         self.assertFalse(self.window.windowIcon().pixmap(42, 42).isNull())
         self.window.nav[1].click()
         self.assertEqual(self.window.pages.currentIndex(), 1)
-        self.assertIn("next update", self.window.toast_label.text().lower())
+        self.assertEqual(self.window.create_model.count(), 3)
+        self.assertEqual(self.window.create_model.currentData(), "z-image")
+        self.assertTrue(self.window.create_prompt.isEnabled())
+        self.assertTrue(self.window.comfy_folder_button.isEnabled())
 
     def test_argentina_channel_search_opens_popular_videos(self):
         data = image_bytes(Image.new("RGB", (360, 220), "purple"))
@@ -149,7 +153,12 @@ class WindowTests(TestCase):
         def install(root, tool, report, stop):
             (root / offline.RUNTIME).mkdir(parents=True)
             (root / offline.RUNTIME / ".ready").touch()
-            offline.model_path(root, tool).touch()
+            model = offline.MODELS[tool]
+            if model.files:
+                for part, _, _, _ in model.files:
+                    offline.model_part_path(root, tool, part).touch()
+            else:
+                offline.model_path(root, tool).touch()
 
         with patch("thumb_finder.offline.install", side_effect=install) as setup:
             QTimer.singleShot(0, lambda: answer("Cancel"))

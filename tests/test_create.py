@@ -36,7 +36,7 @@ class CreateTests(TestCase):
         ]
         stop.is_set.return_value = False
         client = comfy.ComfyUI(comfy.DEFAULT_SERVER, stop, session)
-        self.assertEqual(list(client.generate("A movie scene", [], 1)), [image])
+        self.assertEqual(list(client.generate("A movie scene", [], 1, "flux-klein")), [image])
         submit = session.request.call_args_list[1]
         self.assertEqual(submit.args[0], "POST")
         self.assertTrue(submit.args[1].endswith("/prompt"))
@@ -50,7 +50,7 @@ class CreateTests(TestCase):
         ]}}}, status=400)
         client = comfy.ComfyUI(comfy.DEFAULT_SERVER, Event(), session)
         with self.assertRaisesRegex(ValueError, "Missing diffusion model"):
-            client.render("Test", [])
+            client.render("Test", [], "flux-klein")
 
     @patch("thumb_finder.services.requests.post")
     def test_cloud_generation_decodes_api_image(self, post):

@@ -32,12 +32,16 @@ jobs:
           tag="v1.0-build-$GITHUB_RUN_NUMBER"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$GITHUB_RUN_NUMBER" > thumb_finder/build_version.txt
-      - name: Install and test
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - name: Verify Apple Silicon runner and install dependencies
+        timeout-minutes: 15
         run: |
           test "$(uname -m)" = arm64
           python -m pip install -r requirements.txt "pyinstaller>=6,<7"
+      - name: Test
+        timeout-minutes: 5
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
           python -m compileall -q run_app.py thumb_finder tests
           python -m unittest discover -s tests
       - name: Configure bundled YouTube keys
