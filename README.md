@@ -17,15 +17,15 @@ On Windows, double-click Run_Thumb_Finder_Debug.bat after installing dependencie
 
 ## Edit
 
-Open an image from Search, use **Open image**, or choose **Import link** and paste a YouTube video URL. Import link fetches the highest valid YouTube thumbnail size without using a YouTube API key. Download thumbnail saves the current edit as a JPEG.
+Open an image from Search, use **Open image**, drag a file onto the editor preview, or choose **Import link** and paste a YouTube video URL. Import link fetches the highest valid YouTube thumbnail size without using a YouTube API key. An untouched JPEG keeps its original bytes. Edited exports keep the source's full 16:9 resolution (with a 1280×720 minimum) instead of shrinking every image to 1280×720.
 
 - Image Correction includes Auto Adjust and Manual Adjust controls for crop, light, color, sharpness, title, and quality.
 - Text Remover uses the Moebius inpainting model. On first use it downloads about 1.24 GB. Drag a rectangle around text, then choose Remove. Each repair is an undoable layer. The quality model runs 20 denoising steps and can take several minutes on CPU.
-- Image Enhancer uses Real-ESRGAN x4. Choose 4K or 8K with side-by-side buttons and set AI intensity before enhancing. The 4K result comes from the 4× model; the 8K option enlarges that result to 7680 × 4320.
+- Image Enhancer uses YuNet to find faces and Real-ESRGAN x4 for a focused face-detail pass plus the full-image upscale. It detects faces without identifying people. Choose 4K or 8K with side-by-side buttons and set AI intensity before enhancing. The 4K result comes from the 4× model; the 8K option enlarges that result to 7680 × 4320. Its first setup downloads about 69 MB of model files.
 - **Remove black borders** detects solid black bars at the image edges and uses the inpainting model to rebuild those strips while keeping the image dimensions. Check the detected region before applying it; a naturally dark scene can look like a border.
 - Open Settings → Offline AI models → Manage downloads to remove a model. Thumb Finder offers to download it again the next time you use that tool.
 
-After setup, text removal and enhancement run on the device. The first model setup also installs a shared ONNX Runtime engine. Packaged Mac builds include a native Apple Silicon runtime. Windows test builds include the AI engine in the EXE. Model sources are [Moebius ONNX](https://huggingface.co/simonw/Moebius-ONNX) and [Real-ESRGAN ONNX](https://huggingface.co/SceneWorks/real-esrgan-onnx).
+After setup, text removal and enhancement run on the device. The first model setup also installs a shared ONNX Runtime and OpenCV engine. Packaged Mac builds include a native Apple Silicon runtime. Windows test builds include the AI engine in the EXE. Model sources are [Moebius ONNX](https://huggingface.co/simonw/Moebius-ONNX), [Real-ESRGAN ONNX](https://huggingface.co/SceneWorks/real-esrgan-onnx), and [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). The face-aware tool uses YuNet detection with the existing Real-ESRGAN upscaler; GFPGAN and PSFRGAN are not included because their cited FFHQ training dataset is licensed for noncommercial use.
 
 ## Create
 

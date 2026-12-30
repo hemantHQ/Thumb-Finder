@@ -86,7 +86,7 @@ jobs:
                   assert image.save(f"build/AppIcon.iconset/icon_{size}x{size}{suffix}.png")
           PY
           iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
-          python -m PyInstaller --noconfirm --windowed --name "Thumb Finder" --icon build/AppIcon.icns --add-data "thumb_finder/app_icon.svg:thumb_finder" --add-data "thumb_finder/chevron.svg:thumb_finder" --add-data "thumb_finder/offline_worker.py:thumb_finder" --add-data "thumb_finder/build_version.txt:thumb_finder" --target-arch arm64 --osx-bundle-identifier com.thumbfinder.app run_app.py
+          python -m PyInstaller --noconfirm --windowed --name "Thumb Finder" --icon build/AppIcon.icns --exclude-module cv2 --add-data "thumb_finder/app_icon.svg:thumb_finder" --add-data "thumb_finder/chevron.svg:thumb_finder" --add-data "thumb_finder/offline_worker.py:thumb_finder" --add-data "thumb_finder/build_version.txt:thumb_finder" --target-arch arm64 --osx-bundle-identifier com.thumbfinder.app run_app.py
           ditto -c -k --keepParent "dist/Thumb Finder.app" "dist/Thumb-Finder-$RELEASE_TAG-macOS-arm64.zip"
           unzip -t "dist/Thumb-Finder-$RELEASE_TAG-macOS-arm64.zip"
       - name: Verify signature, icon, and launch from the release ZIP

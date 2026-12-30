@@ -223,8 +223,15 @@ def black_border_selections(image):
 
 def enhancement_input(source, edit):
     if edit.repair_layers:
-        return crop_image(trim_black_borders(edit_pixels(source, edit)), Edit(), AI_INPUT_SIZE)
-    return crop_image(trim_black_borders(open_image(source)), edit, AI_INPUT_SIZE)
+        image = trim_black_borders(edit_pixels(source, edit))
+        edit = Edit()
+    else:
+        image = trim_black_borders(open_image(source))
+    # Keep the actual pixels supplied by the source. The old fixed 1920×1080
+    # render needlessly enlarged 720p thumbnails before the AI step.
+    width = min(image.width, AI_INPUT_SIZE[0])
+    height = max(1, round(width * 9 / 16))
+    return crop_image(image, edit, (width, height))
 
 
 def apply_adjustments(image, edit, size):
@@ -282,7 +289,23 @@ def save_jpeg(candidate, path):
         with Image.open(BytesIO(candidate.edit.enhanced_image)) as enhanced:
             size = enhanced.size
     else:
-        size = SIZE
+        image = open_image(candidate.source)
+        # Use all available source detail while keeping the editor's 16:9 output.
+        width = max(SIZE[0], min(image.width, round(image.height * 16 / 9)))
+        size = (width, round(width * 9 / 16))
+        untouched = (not candidate.edit.enhanced and not candidate.edit.repair_layers and
+                     candidate.edit.crop == 50 and candidate.edit.vertical == 50 and
+                     candidate.edit.zoom == 100 and not candidate.edit.text.strip() and
+                     candidate.edit.quality == 94 and not candidate.edit.values)
+        if untouched:
+            try:
+                with Image.open(BytesIO(candidate.source)) as original:
+                    if (original.format == "JPEG" and original.size == size and
+                            original.getexif().get(274, 1) == 1):
+                        Path(path).write_bytes(candidate.source)
+                        return size
+            except (OSError, ValueError):
+                pass
     render(candidate.source, candidate.edit, size).save(
         path, "JPEG", quality=candidate.edit.quality, optimize=True, progressive=True)
     with Image.open(path) as result:

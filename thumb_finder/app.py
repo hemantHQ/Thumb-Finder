@@ -118,6 +118,7 @@ class Task(QRunnable):
 
 class Picture(QWidget):
     selected = Signal(object)
+    file_dropped = Signal(str)
 
     def __init__(self, height=130):
         super().__init__()
@@ -129,6 +130,7 @@ class Picture(QWidget):
         self.canvas_color = QColor("#ebe8f3")
         self.text_color = QColor("#625d78")
         self.start = self.end = None
+        self.dragging_file = False
         self.loading = panel("surface")
         self.loading.setParent(self)
         self.loading.setMinimumWidth(220)
@@ -196,6 +198,46 @@ class Picture(QWidget):
             painter.setPen(QPen(QColor("#a89cff"), 2, Qt.PenStyle.DashLine))
             painter.setBrush(QColor(145, 122, 255, 48))
             painter.drawRect(QRect(self.start, self.end).normalized())
+        if self.dragging_file:
+            painter.setPen(QPen(QColor("#a89cff"), 3, Qt.PenStyle.DashLine))
+            painter.setBrush(QColor(145, 122, 255, 30))
+            painter.drawRoundedRect(self.rect().adjusted(3, 3, -4, -4), 10, 10)
+
+    def dragEnterEvent(self, event):
+        paths = self.dropped_image_paths(event.mimeData())
+        if paths:
+            self.dragging_file = True
+            self.update()
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self.dropped_image_paths(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.dragging_file = False
+        self.update()
+        event.accept()
+
+    def dropEvent(self, event):
+        paths = self.dropped_image_paths(event.mimeData())
+        self.dragging_file = False
+        self.update()
+        if paths:
+            self.file_dropped.emit(paths[0])
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    @staticmethod
+    def dropped_image_paths(mime):
+        supported = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+        return [url.toLocalFile() for url in mime.urls()
+                if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in supported]
 
     def mousePressEvent(self, event):
         point = event.position().toPoint()
@@ -1242,8 +1284,10 @@ class Window(QMainWindow):
         self.active_label.setWordWrap(True)
         left_layout.addWidget(self.active_label)
         self.preview = Picture(300)
-        self.preview.set_data(None, "Your thumbnail preview appears here")
+        self.preview.setAcceptDrops(True)
+        self.preview.set_data(None, "Drop an image here or use Open image")
         self.preview.selected.connect(self.remove_region)
+        self.preview.file_dropped.connect(self.load_dropped_image)
         left_layout.addWidget(self.preview, 1)
         self.before = QCheckBox("Show original")
         self.before.toggled.connect(self.before_toggled)
@@ -1336,7 +1380,9 @@ class Window(QMainWindow):
         enhancer_layout.addLayout(intensity_row)
         self.enhance_button = button("Enhance image", self.enhance, "primary", "image")
         self.enhance_button.setMinimumHeight(39)
-        self.enhance_button.setToolTip("Restore detail with Real-ESRGAN x4, then export at 4K or 8K.")
+        self.enhance_button.setToolTip(
+            "Find faces and add detail with Real-ESRGAN x4, then export at 4K or 8K. "
+            "Face detection does not identify people.")
         enhancer_layout.addWidget(self.enhance_button)
         self.border_button = button("Remove black borders", self.extend_borders, "", "image")
         self.border_button.setToolTip("Detect solid black edge bars and rebuild those areas with the inpainting model.")
@@ -1382,15 +1428,25 @@ class Window(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open thumbnail image", "",
                                               "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)")
         if path:
-            expected = self.candidates[slot]
+            self.load_path(slot, path)
 
-            def load():
-                data = Path(path).read_bytes()
-                studio.open_image(data)
-                return data
+    def load_dropped_image(self, path):
+        self.load_path(self.active, path)
 
-            self.notice("Loading image…")
-            self.task(load, partial(self.local_ready, slot, expected, Path(path).name))
+    def load_path(self, slot, path):
+        path = Path(path)
+        if not path.is_file():
+            self.notice("That image file could not be found.")
+            return
+        expected = self.candidates[slot]
+
+        def load():
+            data = path.read_bytes()
+            studio.open_image(data)
+            return data
+
+        self.notice("Loading image…")
+        self.task(load, partial(self.local_ready, slot, expected, path.name))
 
     def import_link(self):
         value, accepted = QInputDialog.getText(self, "Import YouTube thumbnail", "YouTube video link")

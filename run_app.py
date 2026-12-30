@@ -33,6 +33,8 @@ def smoke_test(app, window, marker):
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--ai-worker":
+        if sys.platform == "win32":
+            import cv2  # PyInstaller must collect the face detector for its worker process.
         from thumb_finder.offline_worker import main as worker
 
         sys.argv = [sys.argv[0], *sys.argv[2:]]

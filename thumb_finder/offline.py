@@ -37,18 +37,27 @@ MOEBIUS_FILES = (
      f"https://huggingface.co/simonw/Moebius-ONNX/resolve/{MOEBIUS_REVISION}/vae_decoder.onnx",
      "d90ef0b7f6c8c8b7234459c8b449d70be0033bf1576c842e8b9991baf3934280"),
 )
+ENHANCE_FILES = (
+    ("real_esrgan", 68,
+     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741b/real_esrgan_x4.onnx",
+     "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033"),
+    ("yunet", 1,
+     "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+)
 MODELS = {
     "remove": Model("Text Remover · Moebius Quality AI", 1242, "", "", MOEBIUS_FILES),
-    "enhance": Model("Image Enhancer · Real-ESRGAN x4", 68,
-                     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741b/real_esrgan_x4.onnx",
-                     "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033"),
+    "enhance": Model(
+        "Face-aware Image Enhancer · Real-ESRGAN x4", 69,
+        "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741b/real_esrgan_x4.onnx",
+        "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033", ENHANCE_FILES),
 }
 PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/20261110/"
               "cpython-3.11.18%2B20261110-aarch64-apple-darwin-install_only.tar.gz")
 PYTHON_HASH = "73f1ed14486aa278d331e95f7d6d452f5cfb69d90b418e26e62fd4846d53557d"
 FROZEN = getattr(sys, "frozen", False)
 VERSION = (3, 11) if FROZEN else sys.version_info[:2]
-RUNTIME = "runtime-ort1311-py{}{}-{}".format(*VERSION, platform.machine())
+RUNTIME = "runtime-ort1311-cv411-py{}{}-{}".format(*VERSION, platform.machine())
 
 
 def model_path(root, tool):
@@ -68,7 +77,20 @@ def delete_model(root, tool):
     if model.files:
         for name, _, _, _ in model.files:
             model_part_path(root, tool, name).unlink(missing_ok=True)
+        if model.digest:
+            (root / f"{tool}-{model.digest[:12]}.onnx").unlink(missing_ok=True)
     model_path(root, tool).unlink(missing_ok=True)
+
+
+def matches_digest(path, digest):
+    current = sha256()
+    try:
+        with path.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                current.update(chunk)
+    except OSError:
+        return False
+    return current.hexdigest() == digest
 
 
 def ready(root, tool):
@@ -155,9 +177,10 @@ def install(root, tool, report, stop):
             run_command([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install",
                          "--index-url", "https://pypi.org/simple", "--only-binary=:all:", "--no-input",
                          "--retries", "2", "--target", runtime / "packages",
-                         "onnxruntime==1.31.1", "Pillow>=11,<13"], 240, "AI engine setup")
+                         "onnxruntime==1.31.1", "Pillow>=11,<13",
+                         "opencv-python-headless==4.11.0.86"], 300, "AI engine setup")
             run_command([python, "-I", "-c",
-                         "import sys; sys.path.insert(0, sys.argv[1]); import onnxruntime, PIL",
+                         "import sys; sys.path.insert(0, sys.argv[1]); import onnxruntime, PIL, cv2",
                          runtime / "packages"], 35, "AI engine verification")
             (runtime / ".ready").touch()
             try:
@@ -166,11 +189,21 @@ def install(root, tool, report, stop):
                 if not (installed / ".ready").is_file():
                     raise
         if model.files:
+            titles = {
+                "remove": {"unet": "Moebius inpainting model", "vae_encoder": "Moebius image encoder",
+                           "vae_decoder": "Moebius image decoder"},
+                "enhance": {"real_esrgan": "Real-ESRGAN x4 enhancer", "yunet": "YuNet face detector"},
+            }
             for name, megabytes, url, digest in model.files:
                 target = model_part_path(root, tool, name)
                 if target.is_file():
                     continue
-                title = f"Moebius {name.replace('_', ' ')}"
+                legacy = root / f"{tool}-{model.digest[:12]}.onnx" if model.digest else None
+                if (tool == "enhance" and name == "real_esrgan" and legacy and
+                        legacy.is_file() and matches_digest(legacy, digest)):
+                    legacy.replace(target)
+                    continue
+                title = titles.get(tool, {}).get(name, f"{model.label} {name.replace('_', ' ')}")
                 report(f"Downloading {title}…")
                 temporary = staging / f"{name}.onnx"
                 download(url, temporary, digest, report, stop, title, (megabytes + 20) * 1_000_000)

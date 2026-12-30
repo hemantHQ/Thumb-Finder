@@ -105,6 +105,56 @@ def finish_enhancement(upscaled, original, output_size=UHD, strength=80):
     return clean.filter(ImageFilter.UnsharpMask(radius=1.2, percent=25, threshold=4))
 
 
+def detect_faces(image, detector, np):
+    """Find face boxes with YuNet without identifying or storing anyone."""
+    target = 320
+    scale = min(target / image.width, target / image.height)
+    resized_size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    offset = ((target - resized_size[0]) // 2, (target - resized_size[1]) // 2)
+    canvas = np.zeros((target, target, 3), dtype=np.uint8)
+    pixels = np.asarray(image.resize(resized_size), dtype=np.uint8)[:, :, ::-1].copy()
+    canvas[offset[1]:offset[1] + resized_size[1], offset[0]:offset[0] + resized_size[0]] = pixels
+    _, detections = detector.detect(canvas)
+    if detections is None:
+        return []
+    faces = []
+    for detection in detections:
+        x, y, width, height = (float(value) for value in detection[:4])
+        left = max(0, round((x - offset[0]) / scale))
+        top = max(0, round((y - offset[1]) / scale))
+        right = min(image.width, round((x + width - offset[0]) / scale))
+        bottom = min(image.height, round((y + height - offset[1]) / scale))
+        if right - left >= 18 and bottom - top >= 18:
+            faces.append((left, top, right, bottom, float(detection[-1])))
+    return sorted(faces, key=lambda face: face[-1], reverse=True)[:6]
+
+
+def enhance_face_regions(image, upscaled, session, detector, np):
+    """Give face regions a direct high-detail x4 pass, feathered into the frame."""
+    from PIL import ImageDraw, ImageFilter
+
+    scale = 4
+    for left, top, right, bottom, _ in detect_faces(image, detector, np):
+        center_x, center_y = (left + right) / 2, (top + bottom) / 2
+        side = min(min(image.size), max(128, round(max(right - left, bottom - top) * 2.2)))
+        x1 = min(max(0, round(center_x - side / 2)), image.width - side)
+        y1 = min(max(0, round(center_y - side / 2)), image.height - side)
+        crop = image.crop((x1, y1, x1 + side, y1 + side))
+        tensor = (np.asarray(crop, dtype=np.float32) / 255).transpose(2, 0, 1)[None].copy()
+        result = session.run(None, {"input": tensor})[0]
+        face = Image.fromarray((result[0].transpose(1, 2, 0) * 255).clip(0, 255).round().astype(np.uint8))
+        bounds = (x1 * scale, y1 * scale, (x1 + side) * scale, (y1 + side) * scale)
+        face = face.resize((bounds[2] - bounds[0], bounds[3] - bounds[1]), Image.Resampling.LANCZOS)
+        mask = Image.new("L", face.size, 0)
+        draw = ImageDraw.Draw(mask)
+        fx, fy = (center_x - x1) * scale, (center_y - y1) * scale
+        radius_x = max(16, (right - left) * scale * 0.95)
+        radius_y = max(16, (bottom - top) * scale * 1.25)
+        draw.ellipse((fx - radius_x, fy - radius_y, fx + radius_x, fy + radius_y), fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(max(5, round(min(radius_x, radius_y) * 0.18))))
+        upscaled.paste(face, (bounds[0], bounds[1]), mask)
+
+
 def moebius_inpaint(context, resized_mask, encoder, denoiser, decoder, np, Image):
     """Run the 512 px Moebius ONNX pipeline with the validated 20-step DDIM schedule."""
     image = np.asarray(context, dtype=np.float32) / 127.5 - 1.0
@@ -166,8 +216,16 @@ def main():
         decoder = ort.InferenceSession(str(prefix) + "-vae_decoder.onnx", sess_options=options,
                                        providers=["CPUExecutionProvider"])
         session = None
+        detector = None
     else:
-        session = ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
+        from pathlib import Path
+        import cv2
+
+        prefix = Path(model).with_suffix("")
+        session = ort.InferenceSession(str(prefix) + "-real_esrgan.onnx", sess_options=options,
+                                       providers=["CPUExecutionProvider"])
+        detector = cv2.FaceDetectorYN.create(str(prefix) + "-yunet.onnx", "", (320, 320),
+                                             0.72, 0.30, 5000)
     with Image.open(source) as file:
         image = file.convert("RGB")
 
@@ -207,6 +265,7 @@ def main():
                 tile = session.run(None, {"input": rgb_tensor(image.crop(box))})[0]
                 valid = tuple(value * 4 for value in (x - left, y - top, end_x - left, end_y - top))
                 upscale.paste(picture(tile, 255).crop(valid), (x * 4, y * 4))
+        enhance_face_regions(image, upscale, session, detector, np)
         image = finish_enhancement(upscale, image, output_size, strength)
     image.save(output)
 
