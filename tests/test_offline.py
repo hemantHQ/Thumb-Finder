@@ -62,7 +62,8 @@ class OfflineSetupTests(TestCase):
                 offline.install(root, "remove", messages.append, Event())
                 offline.install(root, "enhance", messages.append, Event())
                 self.assertTrue(offline.ready(root, "enhance"))
-                self.assertEqual(transfer.call_count, len(offline.MODELS["remove"].files) + 1)
+                self.assertEqual(transfer.call_count,
+                                 sum(len(model.files) for model in offline.MODELS.values()))
                 self.assertEqual(command.call_count, 2)
                 self.assertEqual(list(root.glob("setup-*")), [])
                 offline.delete_model(root, "remove")

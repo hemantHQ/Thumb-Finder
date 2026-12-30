@@ -85,7 +85,7 @@ class StudioTests(TestCase):
         dark = Image.new("RGB", (640, 360), (8, 9, 10))
         self.assertEqual(studio.trim_black_borders(dark).size, dark.size)
         enhanced_input = studio.enhancement_input(studio.image_bytes(image), studio.Edit())
-        self.assertEqual(enhanced_input.size, (1920, 1080))
+        self.assertEqual(enhanced_input.size, (960, 540))
         self.assertGreater(enhanced_input.getpixel((640, 6))[0], 100)
     def test_independent_candidates_and_repeated_export(self):
         sources = [studio.image_bytes(Image.new("RGB", (550, 850), color))

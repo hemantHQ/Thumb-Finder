@@ -227,9 +227,9 @@ def enhancement_input(source, edit):
         edit = Edit()
     else:
         image = trim_black_borders(open_image(source))
-    # Keep the actual pixels supplied by the source. The old fixed 1920×1080
-    # render needlessly enlarged 720p thumbnails before the AI step.
-    width = min(image.width, AI_INPUT_SIZE[0])
+    # Keep native pixels when available; smaller inputs are prepared at 960 px
+    # so the x4 model can produce a full 4K frame without the old 1920 px cost.
+    width = max(960, min(image.width, AI_INPUT_SIZE[0]))
     height = max(1, round(width * 9 / 16))
     return crop_image(image, edit, (width, height))
 
