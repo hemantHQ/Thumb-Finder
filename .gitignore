@@ -6,3 +6,4 @@ thumb_finder/build_version.txt
 build/
 dist/
 *.spec
+!packaging/macos.spec

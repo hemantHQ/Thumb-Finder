@@ -29,7 +29,7 @@ jobs:
         id: release
         shell: bash
         run: |
-          tag="v1.0-build-$GITHUB_RUN_NUMBER"
+          tag="v2.0-build-$GITHUB_RUN_NUMBER"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           printf '%s\n' "$GITHUB_RUN_NUMBER" > thumb_finder/build_version.txt
       - name: Verify Apple Silicon runner and install dependencies
@@ -86,7 +86,7 @@ jobs:
                   assert image.save(f"build/AppIcon.iconset/icon_{size}x{size}{suffix}.png")
           PY
           iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
-          python -m PyInstaller --noconfirm --windowed --name "Thumb Finder" --icon build/AppIcon.icns --exclude-module cv2 --add-data "thumb_finder/app_icon.svg:thumb_finder" --add-data "thumb_finder/chevron.svg:thumb_finder" --add-data "thumb_finder/offline_worker.py:thumb_finder" --add-data "thumb_finder/build_version.txt:thumb_finder" --target-arch arm64 --osx-bundle-identifier com.thumbfinder.app run_app.py
+          python -m PyInstaller --noconfirm packaging/macos.spec
           ditto -c -k --keepParent "dist/Thumb Finder.app" "dist/Thumb-Finder-$RELEASE_TAG-macOS-arm64.zip"
           unzip -t "dist/Thumb-Finder-$RELEASE_TAG-macOS-arm64.zip"
       - name: Verify signature, icon, and launch from the release ZIP
@@ -145,7 +145,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: thumb-finder-release-v1.0
+      group: thumb-finder-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -157,6 +157,7 @@ jobs:
           name: Thumb-Finder-${{ needs.macos-arm64.outputs.tag }}-macOS-arm64
           path: release
       - name: Publish verified asset
+        id: publish_asset
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.macos-arm64.outputs.tag }}
@@ -166,8 +167,9 @@ jobs:
           zip="release/Thumb-Finder-$tag-macOS-arm64.zip"
           test -s "$zip"
           latest="$(gh release list --limit 25 --exclude-drafts --exclude-pre-releases --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')"
-          if [[ "$latest" =~ ^v1\.0-build-([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+          if [[ "$latest" =~ ^v[12]\.0-build-([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
             echo "A newer build is already published."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           commit="$(git rev-parse HEAD)"
@@ -193,10 +195,36 @@ jobs:
           else
             gh release create "$tag" "$zip" "${target[@]}" \
               --latest \
-              --title "Thumb Finder v1.0 — macOS Apple Silicon" \
+              --title "Thumb Finder v2.0 — macOS Apple Silicon" \
               --notes "Build $GITHUB_RUN_NUMBER for Apple Silicon (arm64), including Mac mini M4 and M6. This build is ad-hoc signed and unnotarized. Configure your keys in Thumb Finder Settings."
           fi
+      - name: Publish v1 migration build
+        id: migration
+        if: steps.publish_asset.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.macos-arm64.outputs.tag }}
+        shell: bash
+        run: |
+          migrated="$(gh api "repos/$GITHUB_REPOSITORY/contents/latest.json?ref=$GITHUB_REF_NAME" \
+            --jq '.content' | base64 -d | jq -r '.migrates_to // ""')"
+          if [[ "$migrated" == "2.0" ]]; then
+            echo "The v1 migration release is already available."
+            exit 0
+          fi
+          tag="v1.0-build-$GITHUB_RUN_NUMBER"
+          zip="release/Thumb-Finder-$tag-macOS-arm64.zip"
+          cp "release/Thumb-Finder-$RELEASE_TAG-macOS-arm64.zip" "$zip"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$zip" --clobber
+          else
+            gh release create "$tag" "$zip" --target "$(git rev-parse HEAD)" --latest=false \
+              --title "Thumb Finder v2.0 migration for v1.0" \
+              --notes "Transition build for existing Thumb Finder v1.0 installations."
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Update required-update manifest
+        if: steps.publish_asset.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.macos-arm64.outputs.tag }}
@@ -218,19 +246,44 @@ jobs:
 
           tag, digest, size = sys.argv[1:]
           manifest = {
-              "version": "1.0",
+              "version": "2.0",
               "build": int(tag.rsplit("-", 1)[1]),
               "tag": tag,
               "sha256": digest,
               "size": int(size),
               "published_at": datetime.now(timezone.utc).isoformat(),
           }
+          Path("release/latest-v2.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          content="$(base64 -w0 release/latest-v2.json)"
+          manifest_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/latest-v2.json?ref=$GITHUB_REF_NAME" --jq '.sha')"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/latest-v2.json" \
+            -f message="Publish Thumb Finder $RELEASE_TAG update manifest" \
+            -f content="$content" \
+            -f sha="$manifest_sha" \
+            -f branch="$GITHUB_REF_NAME" >/dev/null
+      - name: Update v1 migration manifest
+        if: steps.publish_asset.outputs.skip != 'true' && steps.migration.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIGRATION_TAG: ${{ steps.migration.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="release/Thumb-Finder-$MIGRATION_TAG-macOS-arm64.zip"
+          digest="$(sha256sum "$zip" | cut -d' ' -f1)"
+          size="$(wc -c < "$zip" | tr -d ' ')"
+          python - "$MIGRATION_TAG" "$digest" "$size" <<'PY'
+          from pathlib import Path
+          import json
+          import sys
+          tag, digest, size = sys.argv[1:]
+          manifest = {"version": "1.0", "build": int(tag.rsplit("-", 1)[1]), "tag": tag,
+                      "sha256": digest, "size": int(size), "migrates_to": "2.0"}
           Path("release/latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           PY
           content="$(base64 -w0 release/latest.json)"
           manifest_sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/latest.json?ref=$GITHUB_REF_NAME" --jq '.sha')"
           gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/latest.json" \
-            -f message="Publish Thumb Finder $RELEASE_TAG update manifest" \
-            -f content="$content" \
-            -f sha="$manifest_sha" \
-            -f branch="$GITHUB_REF_NAME" >/dev/null
+            -f message="Publish Thumb Finder v1 migration manifest" \
+            -f content="$content" -f sha="$manifest_sha" -f branch="$GITHUB_REF_NAME" >/dev/null

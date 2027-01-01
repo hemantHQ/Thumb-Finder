@@ -14,12 +14,12 @@ REPO = "https://github.com/hemantHQ/Thumb-Finder"
 class UpdateTests(TestCase):
     @patch("thumb_finder.updater.requests.get")
     def test_only_newer_release_with_matching_asset_can_download(self, get):
-        tag = "v1.0-build-12"
+        tag = "v2.0-build-12"
         name = f"Thumb-Finder-{tag}-macOS-arm64.zip"
         url = f"{REPO}/releases/download/{tag}/{name}"
         asset = {"name": name, "browser_download_url": url, "size": 23,
                  "state": "uploaded", "digest": "sha256:" + "a" * 64}
-        manifest = {"version": "1.0", "build": 12, "tag": tag, "sha256": "a" * 64, "size": 23}
+        manifest = {"version": "2.0", "build": 12, "tag": tag, "sha256": "a" * 64, "size": 23}
         release = {"tag_name": tag, "draft": False, "prerelease": False, "assets": [asset]}
         get.side_effect = [
             Mock(status_code=200, json=Mock(return_value=manifest)),
@@ -37,7 +37,7 @@ class UpdateTests(TestCase):
 
     @patch("thumb_finder.updater.requests.get")
     def test_download_verifies_content_and_rejects_untrusted_redirect(self, get):
-        release = updater.Release("v1.0-build-12", REPO + "/asset", sha256(b"file").hexdigest(), 4)
+        release = updater.Release("v2.0-build-12", REPO + "/asset", sha256(b"file").hexdigest(), 4)
         reply = Mock(status_code=200, is_redirect=False)
         reply.iter_content.return_value = [b"fi", b"le"]
         get.return_value.__enter__.return_value = reply

@@ -327,6 +327,9 @@ class Window(QMainWindow):
         self.dark = self.settings.value("dark", QApplication.styleHints().colorScheme() ==
                                         Qt.ColorScheme.Dark, type=bool)
         self.offline_busy = False
+        self.shutting_down = False
+        self.restart_request = None
+        self.shutdown_dialog = None
         self.auto_busy = False
         self.downloading = False
         self.remove_selections = []
@@ -461,13 +464,16 @@ class Window(QMainWindow):
                        for index in (1, 2))
 
     def task(self, action, callback, pool=None):
+        if self.shutting_down:
+            return
         task = Task(action)
         task.is_search = pool in (self.image_pool, self.search_pool)
         self.tasks.add(task)
 
         def finished(result, error):
             self.tasks.discard(task)
-            callback(result, error)
+            if not self.shutting_down:
+                callback(result, error)
 
         task.signals.done.connect(finished, Qt.ConnectionType.QueuedConnection)
         (pool or self.pool).start(task)
@@ -1381,7 +1387,7 @@ class Window(QMainWindow):
         self.enhance_button = button("Enhance image", self.enhance, "primary", "image")
         self.enhance_button.setMinimumHeight(39)
         self.enhance_button.setToolTip(
-            "Find faces and add detail with Real-ESRGAN x4, then export at 4K or 8K. "
+            "Find faces and add detail with SwinIR x4, then export at 4K or 8K. "
             "Face detection does not identify people.")
         enhancer_layout.addWidget(self.enhance_button)
         self.border_button = button("Remove black borders", self.extend_borders, "", "image")
@@ -1768,7 +1774,7 @@ class Window(QMainWindow):
 
         def process():
             image = (studio.edit_pixels(candidate.source, edit) if selection
-                     else studio.enhancement_input(candidate.source, edit))
+                     else studio.enhancement_input(candidate.source, edit, offline.enhancement_width()))
             return offline.process(self.model_root, image, selection, self.offline_progress.emit,
                                    self.offline_stop, resolution or "4k", strength)
 
@@ -2042,7 +2048,7 @@ class Window(QMainWindow):
         self.required_retry.hide()
         self.required_restart = button("Restart and install update", self.restart_required_update, "primary")
         self.required_restart.hide()
-        self.required_exit = button("Exit", lambda: QApplication.instance().quit())
+        self.required_exit = button("Exit", self.exit_required_update)
         actions.addWidget(self.required_retry)
         actions.addWidget(self.required_restart)
         actions.addWidget(self.required_exit)
@@ -2115,19 +2121,76 @@ class Window(QMainWindow):
         if not stage:
             self.check_required_update()
             return
+        self.begin_update_shutdown(stage, self.required_installed, required=True)
+
+    def exit_required_update(self):
+        self.begin_update_shutdown(None, None, required=True)
+
+    def begin_update_shutdown(self, stage, installed, required=False):
+        if self.shutting_down:
+            return
+        self.shutting_down = True
+        self.restart_request = (stage, installed, required)
+        self.preview_timer.stop()
+        self.rank_timer.stop()
+        self.offline_stop.set()
+        self.create_stop.set()
+        self.search_generation += 1
+        for pool in (self.image_pool, self.search_pool, self.pool):
+            pool.clear()
+        if required:
+            self.required_title.setText("Restarting Thumb Finder…" if stage else "Closing Thumb Finder…")
+            self.required_detail.setText("Finishing background work before closing the app.")
+            self.required_progress.show()
+            for widget in (self.required_restart, self.required_retry, self.required_exit):
+                widget.hide()
+        else:
+            dialog = QDialog(self, windowTitle="Restarting Thumb Finder")
+            dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+            dialog.setMinimumWidth(360)
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(label("Finishing background work before restarting…", "strong"))
+            progress = busy_bar()
+            progress.show()
+            layout.addWidget(progress)
+            self.shutdown_dialog = dialog
+            dialog.show()
+        QTimer.singleShot(100, self.finish_update_shutdown)
+
+    def finish_update_shutdown(self):
+        if any(pool.activeThreadCount() for pool in (self.image_pool, self.search_pool, self.pool)):
+            QTimer.singleShot(150, self.finish_update_shutdown)
+            return
+        stage, installed, required = self.restart_request
         try:
             self.settings.sync()
-            updater.restart(stage, self.required_installed)
+            if stage:
+                updater.restart(stage, installed)
         except OSError as error:
-            shutil.rmtree(stage, ignore_errors=True)
-            self.required_stage = None
-            self.required_title.setText("Could not restart with the update")
-            self.required_detail.setText(f"{error}\n\nRetry or exit Thumb Finder.")
-            self.required_progress.hide()
-            self.required_retry.show()
-            self.required_restart.hide()
-        else:
-            QApplication.instance().quit()
+            self.shutting_down = False
+            self.restart_request = None
+            self.offline_stop.clear()
+            self.create_stop.clear()
+            if self.shutdown_dialog:
+                self.shutdown_dialog.close()
+                self.shutdown_dialog = None
+            if required:
+                self.required_title.setText("Could not restart with the update")
+                self.required_detail.setText(f"{error}\n\nRetry restarting or exit Thumb Finder.")
+                self.required_progress.hide()
+                self.required_restart.show()
+                self.required_exit.show()
+            else:
+                self.notice(f"Could not start the updater: {error}")
+                shutil.rmtree(stage, ignore_errors=True)
+            return
+        if required:
+            self.required_dialog.accept()
+        if self.shutdown_dialog:
+            self.shutdown_dialog.accept()
+        # quit() attempts to close every window and can be vetoed by the launch
+        # gate. All workers are now idle, so exit the event loop directly.
+        QApplication.instance().exit(0)
 
     def updates_ready(self, release, error):
         self.update_button.setEnabled(True)
@@ -2171,7 +2234,7 @@ class Window(QMainWindow):
             QMessageBox.warning(self, "Update could not be prepared",
                                 f"{error}\n\nGitHub repository: {REPOSITORY}")
             return
-        if self.offline_busy or self.downloading:
+        if self.offline_busy or self.create_busy or self.downloading:
             shutil.rmtree(stage)
             self.notice("Finish the current edit, generation, or export before installing the update.")
             return
@@ -2184,13 +2247,7 @@ class Window(QMainWindow):
             shutil.rmtree(stage)
             self.notice("Update canceled. Click Check for updates when you are ready to download it again.")
             return
-        try:
-            self.settings.sync()
-            updater.restart(stage, installed)
-        except OSError as error:
-            self.notice(f"Could not start the updater: {error}")
-        else:
-            QApplication.instance().quit()
+        self.begin_update_shutdown(stage, installed)
 
     def closeEvent(self, event):
         self.offline_stop.set()

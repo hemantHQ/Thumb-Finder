@@ -221,7 +221,7 @@ def black_border_selections(image):
     return boxes
 
 
-def enhancement_input(source, edit):
+def enhancement_input(source, edit, max_width=AI_INPUT_SIZE[0]):
     if edit.repair_layers:
         image = trim_black_borders(edit_pixels(source, edit))
         edit = Edit()
@@ -229,7 +229,7 @@ def enhancement_input(source, edit):
         image = trim_black_borders(open_image(source))
     # Keep native pixels when available; smaller inputs are prepared at 960 px
     # so the x4 model can produce a full 4K frame without the old 1920 px cost.
-    width = max(960, min(image.width, AI_INPUT_SIZE[0]))
+    width = max(960, min(image.width, max_width))
     height = max(1, round(width * 9 / 16))
     return crop_image(image, edit, (width, height))
 

@@ -85,24 +85,49 @@ def match_repair_edges(patch, context, mask):
 def finish_enhancement(upscaled, original, output_size=UHD, strength=80):
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps, ImageStat
 
-    clean = upscaled.resize(output_size, Image.Resampling.LANCZOS)
-    baseline = original.resize(output_size, Image.Resampling.LANCZOS)
+    # Work at 4K before enlarging to 8K to keep intermediate buffers smaller.
+    working_size = UHD if output_size == EIGHT_K else output_size
+    clean = upscaled.resize(working_size, Image.Resampling.LANCZOS)
+    baseline = original.resize(working_size, Image.Resampling.LANCZOS)
     # Let people trade stronger AI detail for a more natural, source-preserving result.
     clean = Image.blend(baseline, clean, max(0, min(100, int(strength))) / 100)
+    del baseline
     probe = clean.resize((160, 90), Image.Resampling.BOX).convert("L")
     levels = ImageStat.Stat(probe)
     if levels.stddev[0] < 8:
-        return clean
+        return clean if clean.size == output_size else clean.resize(output_size, Image.Resampling.LANCZOS)
     light = levels.mean[0]
     gain = 1 + max(-0.035, min(0.10, (112 - light) / 600))
     curve = [max(0, min(255, round(level + (gain - 1) * level * (1 - level / 256))))
              for level in range(256)]
     clean = clean.point(curve * 3)
-    stretch = ImageOps.autocontrast(clean, cutoff=0.5, preserve_tone=True)
     if 55 <= light <= 185:
+        stretch = ImageOps.autocontrast(clean, cutoff=0.5, preserve_tone=True)
         clean = Image.blend(clean, stretch, 0.12)
+        del stretch
     clean = ImageEnhance.Color(clean).enhance(1.035)
-    return clean.filter(ImageFilter.UnsharpMask(radius=1.2, percent=25, threshold=4))
+    clean = clean.filter(ImageFilter.UnsharpMask(radius=1.2, percent=25, threshold=4))
+    return clean if clean.size == output_size else clean.resize(output_size, Image.Resampling.LANCZOS)
+
+
+def enhancer_session(model, options, ort):
+    """Prefer Core ML for SwinIR on Apple Silicon and retain a CPU fallback."""
+    import platform
+    from pathlib import Path
+
+    if (sys.platform == "darwin" and platform.machine() == "arm64" and
+            "CoreMLExecutionProvider" in ort.get_available_providers()):
+        cache = Path(model).parent / (Path(model).stem + "-coreml-cache")
+        try:
+            cache.mkdir(exist_ok=True)
+            providers = [("CoreMLExecutionProvider", {
+                "ModelFormat": "MLProgram", "MLComputeUnits": "ALL",
+                "RequireStaticInputShapes": "1", "ModelCacheDirectory": str(cache),
+            }), "CPUExecutionProvider"]
+            return ort.InferenceSession(str(model), sess_options=options, providers=providers)
+        except Exception:
+            pass
+    return ort.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
 
 
 def detect_faces(image, detector, np):
@@ -129,30 +154,51 @@ def detect_faces(image, detector, np):
     return sorted(faces, key=lambda face: face[-1], reverse=True)[:6]
 
 
-def enhance_face_regions(image, upscaled, session, detector, np):
-    """Give face regions a direct high-detail x4 pass, feathered into the frame."""
+def swinir_upscale(image, session, np, Image):
+    """Run the fixed 256-pixel SwinIR export with overlapping tile borders."""
+    width, height = image.size
+    stride, border, tile_size = 192, 32, 256
+    pixels = np.asarray(image, dtype=np.uint8)
+    extra_x, extra_y = (-width) % stride, (-height) % stride
+    padded = np.pad(pixels, ((border, border + extra_y), (border, border + extra_x), (0, 0)),
+                    mode="reflect" if min(width, height) > 1 else "edge")
+    output = Image.new("RGB", (width * 4, height * 4))
+    input_name = session.get_inputs()[0].name
+
+    def infer(tile):
+        tensor = (tile.astype(np.float32) / 255).transpose(2, 0, 1)[None].copy()
+        result = session.run(None, {input_name: tensor})[0][0].transpose(1, 2, 0)
+        return Image.fromarray((result * 255).clip(0, 255).round().astype(np.uint8))
+
+    for y in range(0, height, stride):
+        for x in range(0, width, stride):
+            tile = padded[y:y + tile_size, x:x + tile_size]
+            patch = infer(tile)
+            w, h = min(stride, width - x), min(stride, height - y)
+            patch = patch.crop((border * 4, border * 4, (border + w) * 4, (border + h) * 4))
+            output.paste(patch, (x * 4, y * 4))
+    return output, padded, infer
+
+
+def enhance_face_regions(image, upscaled, padded, infer, detector, np, Image):
+    """Blend a centered SwinIR tile over each detected face."""
     from PIL import ImageDraw, ImageFilter
 
-    scale = 4
-    for left, top, right, bottom, _ in detect_faces(image, detector, np):
-        center_x, center_y = (left + right) / 2, (top + bottom) / 2
-        side = min(min(image.size), max(128, round(max(right - left, bottom - top) * 2.2)))
-        x1 = min(max(0, round(center_x - side / 2)), image.width - side)
-        y1 = min(max(0, round(center_y - side / 2)), image.height - side)
-        crop = image.crop((x1, y1, x1 + side, y1 + side))
-        tensor = (np.asarray(crop, dtype=np.float32) / 255).transpose(2, 0, 1)[None].copy()
-        result = session.run(None, {"input": tensor})[0]
-        face = Image.fromarray((result[0].transpose(1, 2, 0) * 255).clip(0, 255).round().astype(np.uint8))
-        bounds = (x1 * scale, y1 * scale, (x1 + side) * scale, (y1 + side) * scale)
-        face = face.resize((bounds[2] - bounds[0], bounds[3] - bounds[1]), Image.Resampling.LANCZOS)
-        mask = Image.new("L", face.size, 0)
+    for left, top, right, bottom, _ in detect_faces(image, detector, np)[:3]:
+        cx, cy = (left + right) / 2, (top + bottom) / 2
+        x = min(max(0, round(cx - 128)), max(0, image.width - 192))
+        y = min(max(0, round(cy - 128)), max(0, image.height - 192))
+        tile = padded[y:y + 256, x:x + 256]
+        patch = infer(tile).crop((128, 128, 896, 896))
+        w, h = min(192, image.width - x) * 4, min(192, image.height - y) * 4
+        patch = patch.crop((0, 0, w, h))
+        mask = Image.new("L", patch.size, 0)
         draw = ImageDraw.Draw(mask)
-        fx, fy = (center_x - x1) * scale, (center_y - y1) * scale
-        radius_x = max(16, (right - left) * scale * 0.95)
-        radius_y = max(16, (bottom - top) * scale * 1.25)
-        draw.ellipse((fx - radius_x, fy - radius_y, fx + radius_x, fy + radius_y), fill=255)
-        mask = mask.filter(ImageFilter.GaussianBlur(max(5, round(min(radius_x, radius_y) * 0.18))))
-        upscaled.paste(face, (bounds[0], bounds[1]), mask)
+        fx, fy = (cx - x) * 4, (cy - y) * 4
+        rx, ry = (right - left) * 3.8, (bottom - top) * 5
+        draw.ellipse((fx - rx, fy - ry, fx + rx, fy + ry), fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(max(5, round(min(rx, ry) * 0.18))))
+        upscaled.paste(patch, (x * 4, y * 4), mask)
 
 
 def moebius_inpaint(context, resized_mask, encoder, denoiser, decoder, np, Image):
@@ -203,7 +249,8 @@ def main():
     from PIL import Image
 
     options = ort.SessionOptions()
-    options.intra_op_num_threads = min(8, max(2, (os.cpu_count() or 4) - 1))
+    thread_limit = 6 if sys.platform == "darwin" else 8
+    options.intra_op_num_threads = min(thread_limit, max(2, (os.cpu_count() or 4) - 1))
     options.inter_op_num_threads = 1
     if tool == "remove":
         from pathlib import Path
@@ -222,19 +269,12 @@ def main():
         import cv2
 
         prefix = Path(model).with_suffix("")
-        session = ort.InferenceSession(str(prefix) + "-real_esrgan.onnx", sess_options=options,
-                                       providers=["CPUExecutionProvider"])
+        enhancer_model = str(prefix) + "-swinir.onnx"
+        session = enhancer_session(enhancer_model, options, ort)
         detector = cv2.FaceDetectorYN.create(str(prefix) + "-yunet.onnx", "", (320, 320),
                                              0.72, 0.30, 5000)
     with Image.open(source) as file:
         image = file.convert("RGB")
-
-    def rgb_tensor(picture):
-        return (np.asarray(picture, dtype=np.float32) / 255).transpose(2, 0, 1)[None].copy()
-
-    def picture(tensor, multiplier):
-        pixels = (tensor[0].transpose(1, 2, 0) * multiplier).clip(0, 255).round().astype(np.uint8)
-        return Image.fromarray(pixels)
 
     if tool == "remove":
         def reconstruct(context, resized_mask):
@@ -254,18 +294,18 @@ def main():
         _, resolution, strength = tool.split("-")
         strength = int(strength)
         output_size = EIGHT_K if resolution == "8k" else UHD
-        width, height = image.size
-        upscale = Image.new("RGB", (width * 4, height * 4))
-        stride, padding = 256, 32
-        for y in range(0, height, stride):
-            for x in range(0, width, stride):
-                end_x, end_y = min(x + stride, width), min(y + stride, height)
-                left, top = max(0, x - padding), max(0, y - padding)
-                box = (left, top, min(end_x + padding, width), min(end_y + padding, height))
-                tile = session.run(None, {"input": rgb_tensor(image.crop(box))})[0]
-                valid = tuple(value * 4 for value in (x - left, y - top, end_x - left, end_y - top))
-                upscale.paste(picture(tile, 255).crop(valid), (x * 4, y * 4))
-        enhance_face_regions(image, upscale, session, detector, np)
+        def upscale_with(current):
+            result, padded, infer = swinir_upscale(image, current, np, Image)
+            enhance_face_regions(image, result, padded, infer, detector, np, Image)
+            return result
+
+        try:
+            upscale = upscale_with(session)
+        except Exception:
+            if "CoreMLExecutionProvider" not in session.get_providers():
+                raise
+            session = ort.InferenceSession(enhancer_model, sess_options=options, providers=["CPUExecutionProvider"])
+            upscale = upscale_with(session)
         image = finish_enhancement(upscale, image, output_size, strength)
     image.save(output)
 

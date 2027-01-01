@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -38,9 +39,10 @@ MOEBIUS_FILES = (
      "d90ef0b7f6c8c8b7234459c8b449d70be0033bf1576c842e8b9991baf3934280"),
 )
 ENHANCE_FILES = (
-    ("real_esrgan", 68,
-     "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741b/real_esrgan_x4.onnx",
-     "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033"),
+    ("swinir", 68,
+     "https://huggingface.co/Tomoali/SwinIR-M-x4-realSR-onnx/resolve/"
+     "f5bdf0a60dbf53046efb8325218665973d16c1f1/swinir_nchw_256x256_fp32.onnx",
+     "da09789b23d47f40d590157fa292dd6836f811e46479b35d69be5a1c942d6a7f"),
     ("yunet", 1,
      "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
      "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
@@ -48,9 +50,8 @@ ENHANCE_FILES = (
 MODELS = {
     "remove": Model("Text Remover · Moebius Quality AI", 1242, "", "", MOEBIUS_FILES),
     "enhance": Model(
-        "Face-aware Image Enhancer · Real-ESRGAN x4", 69,
-        "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741b/real_esrgan_x4.onnx",
-        "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033", ENHANCE_FILES),
+        "Face-aware Image Enhancer · SwinIR x4", 69,
+        ENHANCE_FILES[0][2], ENHANCE_FILES[0][3], ENHANCE_FILES),
 }
 PYTHON_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/20261110/"
               "cpython-3.11.18%2B20261110-aarch64-apple-darwin-install_only.tar.gz")
@@ -58,6 +59,12 @@ PYTHON_HASH = "73f1ed14486aa278d331e95f7d6d452f5cfb69d90b418e26e62fd4846d53557d"
 FROZEN = getattr(sys, "frozen", False)
 VERSION = (3, 11) if FROZEN else sys.version_info[:2]
 RUNTIME = "runtime-ort1311-cv411-py{}{}-{}".format(*VERSION, platform.machine())
+
+
+def enhancement_width():
+    # A 1280-pixel input supplies enough detail for 4K while reducing the
+    # number of SwinIR tiles and memory pressure on Apple Silicon.
+    return 1280 if sys.platform == "darwin" and platform.machine() == "arm64" else studio.AI_INPUT_SIZE[0]
 
 
 def model_path(root, tool):
@@ -79,18 +86,11 @@ def delete_model(root, tool):
             model_part_path(root, tool, name).unlink(missing_ok=True)
         if model.digest:
             (root / f"{tool}-{model.digest[:12]}.onnx").unlink(missing_ok=True)
+        if tool == "enhance":
+            (root / "enhance-5c586662929c.onnx").unlink(missing_ok=True)
+            cache = root / (model_part_path(root, tool, "swinir").stem + "-coreml-cache")
+            shutil.rmtree(cache, ignore_errors=True)
     model_path(root, tool).unlink(missing_ok=True)
-
-
-def matches_digest(path, digest):
-    current = sha256()
-    try:
-        with path.open("rb") as file:
-            for chunk in iter(lambda: file.read(1024 * 1024), b""):
-                current.update(chunk)
-    except OSError:
-        return False
-    return current.hexdigest() == digest
 
 
 def ready(root, tool):
@@ -192,16 +192,11 @@ def install(root, tool, report, stop):
             titles = {
                 "remove": {"unet": "Moebius inpainting model", "vae_encoder": "Moebius image encoder",
                            "vae_decoder": "Moebius image decoder"},
-                "enhance": {"real_esrgan": "Real-ESRGAN x4 enhancer", "yunet": "YuNet face detector"},
+                "enhance": {"swinir": "SwinIR x4 enhancer", "yunet": "YuNet face detector"},
             }
             for name, megabytes, url, digest in model.files:
                 target = model_part_path(root, tool, name)
                 if target.is_file():
-                    continue
-                legacy = root / f"{tool}-{model.digest[:12]}.onnx" if model.digest else None
-                if (tool == "enhance" and name == "real_esrgan" and legacy and
-                        legacy.is_file() and matches_digest(legacy, digest)):
-                    legacy.replace(target)
                     continue
                 title = titles.get(tool, {}).get(name, f"{model.label} {name.replace('_', ' ')}")
                 report(f"Downloading {title}…")
@@ -249,7 +244,7 @@ def process(root, image, selection, report, stop, resolution="4k", strength=80):
         else:
             command = [python_path(runtime), "-I", Path(__file__).with_name("offline_worker.py"),
                        runtime / "packages", worker_tool, model_path(root, tool), original, output, *masks]
-        run_command(command, 1800 if selection else 900, "Local AI edit")
+        run_command(command, 1800 if selection else 3600, "Local AI edit")
         data = output.read_bytes()
         expected = (image.size, "RGBA") if selection else (output_size, "RGB")
         with Image.open(BytesIO(data)) as result:

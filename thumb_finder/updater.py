@@ -17,6 +17,8 @@ import time
 
 import requests
 
+from . import VERSION
+
 BUNDLE = "Thumb Finder.app"
 IDENTIFIER = "com.thumbfinder.app"
 MAX_ZIP = 512 * 1024 * 1024
@@ -33,7 +35,7 @@ class Release:
 
 
 def build_number(tag):
-    match = re.fullmatch(r"v1\.0-build-([1-9][0-9]*)", tag)
+    match = re.fullmatch(r"v" + re.escape(VERSION) + r"-build-([1-9][0-9]*)", tag)
     return int(match[1]) if match else None
 
 
@@ -41,7 +43,7 @@ def check(repository, installed):
     slug = urlsplit(repository).path.strip("/")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", slug):
         raise ValueError("The GitHub repository address is invalid.")
-    manifest_url = f"https://raw.githubusercontent.com/{slug}/main/latest.json"
+    manifest_url = f"https://raw.githubusercontent.com/{slug}/main/latest-v2.json"
     response = requests.get(manifest_url, params={"check": str(time.time_ns())},
                             headers={"Cache-Control": "no-cache"}, timeout=(5, 12), allow_redirects=False)
     response.raise_for_status()
@@ -50,7 +52,7 @@ def check(repository, installed):
     manifest = response.json()
     build = manifest.get("build")
     tag = manifest.get("tag")
-    if manifest.get("version") != "1.0" or type(build) is not int or build < 0:
+    if manifest.get("version") != VERSION or type(build) is not int or build < 0:
         raise ValueError("The GitHub update manifest is invalid.")
     if build == 0:
         if installed > 0:
