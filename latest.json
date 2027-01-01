@@ -1,7 +1,8 @@
 {
   "version": "1.0",
-  "build": 0,
-  "tag": null,
-  "sha256": null,
-  "size": 0
+  "build": 15,
+  "tag": "v1.0-build-15",
+  "sha256": "7b284df557dccf780985015739644c501a8f2a8ba516d50695ec6d22f0a105f6",
+  "size": 50043495,
+  "published_at": "2026-12-30T14:12:59.299562+00:00"
 }
